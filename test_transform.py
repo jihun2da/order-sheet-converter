@@ -40,6 +40,35 @@ def test_unit_cases():
     )
     check("addr keyword", extract_addr_keyword("경기 수원시 권선구 세화로168번길 15 센트라우스 104동 101호"), "권선구")
 
+    # 주문자명(B열)과 수령인(C열)이 같은 행(본인 주문)은 괄호를 붙이지 않는다
+    check(
+        "recipient same as orderer -> no paren",
+        build_recipient(
+            "K846 김지혜",
+            "인천 서구 한들로 33 검암역로열파크씨티푸르지오1단지 110동 1901호",
+            orderer_name="K846 김지혜",
+        ),
+        "K846 김지혜",
+    )
+    check(
+        "recipient differs from orderer -> paren kept",
+        build_recipient(
+            "이소라",
+            "경북 영천시 망정1길 171 한신THE휴영천퍼스트 112동2102호",
+            orderer_name="C447 이슬기",
+        ),
+        "이소라(망정1길)",
+    )
+    check(
+        "recipient same after stripping whitespace -> no paren",
+        build_recipient(
+            " K846 김지혜 ",
+            "인천 서구 한들로 33 검암역로열파크씨티푸르지오1단지 110동 1901호",
+            orderer_name="K846 김지혜",
+        ),
+        "K846 김지혜",
+    )
+
     # 상품명 분리
     check("item split basic", clean_item_name("CONKC 블랙홀팬츠*1~4*"), ("CON", "블랙홀팬츠"))
     check(
@@ -85,9 +114,14 @@ def test_unit_cases():
 
 
 def test_real_file_matches_reference():
-    """실제 작업전.csv 를 변환한 결과가 작업후.csv 안에 (부분집합으로) 정확히
-    존재하는지 3163건 전수 비교한다. 작업후.csv 는 작업전.csv 의 변환 결과를
-    포함하는 더 큰 누적 이력 파일이므로, 멀티셋(Counter) 매칭으로 검증한다."""
+    """실제 작업전.csv 를 변환한 결과를 검증한다.
+
+    - 주문자명(B) != 수령인(C) 인 행: 작업후.csv 안에 (부분집합으로) 정확히 존재해야
+      한다 (기존과 동일한 규칙이므로 100% 일치해야 함).
+    - 주문자명(B) == 수령인(C) 인 행(본인 주문): 괄호가 붙지 않은 새 규칙이 적용되므로
+      작업후.csv(과거 규칙 기준)와는 다를 수 있다 - 대신 수령인 값에 괄호가 없는지,
+      즉 정확히 B열 값 그대로인지 별도로 검증한다.
+    """
     df = pd.read_csv("/tmp/work/before.csv", encoding="utf-8-sig", dtype=str, keep_default_na=False)
     header, rows = transform_dataframe(df)
     assert len(header) == 17
@@ -96,21 +130,41 @@ def test_real_file_matches_reference():
     after_df = pd.read_csv("/tmp/work/after.csv", encoding="utf-8-sig", dtype=str, keep_default_na=False)
     after_counter = Counter(tuple(r) for r in after_df.itertuples(index=False, name=None))
 
+    same_rows = [
+        (src, out) for src, out in zip(df.to_dict("records"), rows)
+        if str(src["주문자명"]).strip() == str(src["수령인"]).strip()
+    ]
+    diff_rows = [
+        (src, out) for src, out in zip(df.to_dict("records"), rows)
+        if str(src["주문자명"]).strip() != str(src["수령인"]).strip()
+    ]
+    print(f"\n본인 주문(B==C) 행: {len(same_rows)}건, 대리 수령(B!=C) 행: {len(diff_rows)}건")
+
+    # 1) B != C 행은 작업후.csv 와 100% 일치해야 한다 (기존 규칙 그대로)
     ok = 0
     fail_examples = []
-    for r in rows:
-        # 숫자 셀은 문자열로 맞춰서 비교 (엑셀/csv 로 저장 시 형태를 통일)
+    for _, r in diff_rows:
         key = tuple(str(x) if not isinstance(x, str) else x for x in r)
         if after_counter.get(key, 0) > 0:
             after_counter[key] -= 1
             ok += 1
         else:
             fail_examples.append(r)
-
-    print(f"\n전수 비교: 총 {len(rows)}행 중 {ok}행 일치, {len(fail_examples)}행 불일치")
+    print(f"대리 수령 행 비교: {ok}/{len(diff_rows)}행 일치")
     for r in fail_examples[:10]:
         print("MISMATCH:", r)
-    assert ok == len(rows), f"{len(fail_examples)}건이 작업후.csv 와 일치하지 않습니다"
+    assert ok == len(diff_rows), f"{len(fail_examples)}건이 작업후.csv 와 일치하지 않습니다"
+
+    # 2) B == C 행은 괄호 없이 B열(=C열) 값 그대로여야 한다
+    paren_fail = []
+    for src, r in same_rows:
+        expected = str(src["주문자명"]).strip()
+        if r[2] != expected:
+            paren_fail.append((src["주문자명"], src["수령인"], r[2]))
+    print(f"본인 주문 행 괄호 미포함 검증: {len(same_rows) - len(paren_fail)}/{len(same_rows)}건 통과")
+    for f in paren_fail[:10]:
+        print("PAREN MISMATCH:", f)
+    assert not paren_fail, f"{len(paren_fail)}건이 괄호 없이 나오지 않았습니다"
 
 
 if __name__ == "__main__":

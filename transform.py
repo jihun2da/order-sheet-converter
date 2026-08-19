@@ -173,9 +173,18 @@ def extract_addr_keyword(address: Optional[str]) -> str:
     return ""
 
 
-def build_recipient(name: Optional[str], address: Optional[str]) -> str:
-    """C열(수령인) 값 뒤에 '(주소 키워드)' 를 붙인다."""
+def build_recipient(
+    name: Optional[str], address: Optional[str], orderer_name: Optional[str] = None
+) -> str:
+    """C열(수령인) 값 뒤에 '(주소 키워드)' 를 붙인다.
+
+    단, B열(주문자명)과 C열(수령인) 값이 같은 행(=본인이 주문자이자 수령인인 경우)에는
+    괄호를 붙이지 않고 C열 값을 그대로 반환한다.
+    """
     base = "" if name is None else str(name).strip()
+    orderer = "" if orderer_name is None else str(orderer_name).strip()
+    if orderer and base and orderer == base:
+        return base
     keyword = extract_addr_keyword(address)
     if keyword:
         return f"{base}({keyword})"
@@ -249,7 +258,7 @@ def transform_dataframe(df: pd.DataFrame) -> Tuple[List[str], List[list]]:
         supply_price = _cell(row, COL_SUPPLY_PRICE)
         option_extra_price = _cell(row, COL_OPTION_EXTRA_PRICE)
 
-        recipient = build_recipient(recipient_raw, address)
+        recipient = build_recipient(recipient_raw, address, orderer_name)
         item_part1, item_part2 = clean_item_name(item_name_raw)
         color, size = parse_option(item_option_raw)
         total_sale_price = compute_total_sale_price(sale_price, qty)
