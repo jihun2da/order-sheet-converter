@@ -49,9 +49,12 @@ with st.expander("변환 규칙 안내 (클릭해서 펼치기)"):
 st.subheader("기준 컬럼 (아래 컬럼명이 모두 있어야 변환됩니다)")
 st.code(", ".join(REQUIRED_COLUMNS), language=None)
 
-uploaded = st.file_uploader(
-    "작업전 파일 업로드 (.xlsx, .xls, .csv)", type=["xlsx", "xls", "csv"]
+uploaded_files = st.file_uploader(
+    "작업전 파일 업로드 (.xlsx, .xls, .csv) — 여러 개 동시 업로드 가능",
+    type=["xlsx", "xls", "csv"],
+    accept_multiple_files=True,
 )
+st.caption("여러 파일을 한 번에 올리면 모두 변환한 뒤 하나의 엑셀 파일로 합쳐서 내려받을 수 있습니다.")
 
 
 def _read_uploaded_file(file) -> pd.DataFrame:
@@ -71,65 +74,93 @@ def _read_uploaded_file(file) -> pd.DataFrame:
         return pd.read_excel(file, dtype=str)
 
 
-def _build_output_excel(result: TransformResult) -> bytes:
+def _build_output_excel(header, rows) -> bytes:
     """중복/빈 헤더를 그대로 유지한 채 엑셀로 저장한다 (작업후 파일과 동일한 헤더 구조)."""
     from openpyxl import Workbook
 
     wb = Workbook()
     ws = wb.active
     ws.title = "변환결과"
-    ws.append(OUTPUT_HEADER)
-    for row in result.rows:
+    ws.append(header)
+    for row in rows:
         ws.append(row)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
 
 
-if uploaded is not None:
-    try:
-        df = _read_uploaded_file(uploaded)
-    except Exception as e:  # noqa: BLE001
-        st.error(f"파일을 읽는 중 오류가 발생했습니다: {e}")
-        st.stop()
+if uploaded_files:
+    st.subheader(f"업로드된 파일 {len(uploaded_files)}개")
 
-    df.columns = [str(c).strip() for c in df.columns]
+    file_infos = []  # {"file": UploadedFile, "df": DataFrame|None, "error": str|None, "missing": list}
+    for f in uploaded_files:
+        try:
+            df = _read_uploaded_file(f)
+            df.columns = [str(c).strip() for c in df.columns]
+            missing = validate_columns(df.columns)
+            file_infos.append({"file": f, "df": df, "error": None, "missing": missing})
+        except Exception as e:  # noqa: BLE001
+            file_infos.append({"file": f, "df": None, "error": str(e), "missing": []})
 
-    st.subheader("업로드된 파일 미리보기")
-    st.caption(f"파일명: {uploaded.name} · {len(df)}행 · {len(df.columns)}열")
-    st.dataframe(df.head(10), use_container_width=True)
+    for info in file_infos:
+        f = info["file"]
+        if info["error"]:
+            st.error(f"❌ **{f.name}** — 파일을 읽는 중 오류가 발생했습니다: {info['error']}")
+        elif info["missing"]:
+            st.error(
+                f"❌ **{f.name}** — 다음 필수 컬럼이 없습니다: "
+                + ", ".join(info["missing"])
+            )
+        else:
+            st.success(f"✅ **{f.name}** — {len(info['df'])}행 · {len(info['df'].columns)}열, 변환 가능")
 
-    missing = validate_columns(df.columns)
+    with st.expander("파일별 미리보기 (클릭해서 펼치기)"):
+        for info in file_infos:
+            if info["df"] is not None:
+                st.caption(f"📄 {info['file'].name}")
+                st.dataframe(info["df"].head(5), use_container_width=True)
 
-    if missing:
+    error_files = [info for info in file_infos if info["error"] or info["missing"]]
+
+    if error_files:
         st.error(
-            "이 파일은 변환할 수 없습니다. 다음 필수 컬럼이 없습니다:\n\n"
-            + "\n".join(f"- {c}" for c in missing)
+            f"업로드한 {len(uploaded_files)}개 파일 중 {len(error_files)}개 파일에 문제가 있어 "
+            "**전체 변환을 진행할 수 없습니다**. 위에서 문제가 있는 파일을 확인하고 다시 업로드해주세요."
         )
-        st.info("업로드한 파일의 컬럼명이 기준(작업전) 파일과 동일한지 확인해주세요.")
     else:
-        st.success("컬럼 확인 완료! 변환할 수 있는 파일입니다.")
+        st.success(f"모든 파일({len(uploaded_files)}개)의 컬럼 확인 완료! 한 번에 변환할 수 있습니다.")
 
-        if st.button("▶ 실행 (변환하기)", type="primary"):
+        if st.button("▶ 실행 (전체 변환하기)", type="primary"):
+            all_rows = []
+            header = OUTPUT_HEADER
+            per_file_counts = []
             try:
-                header, rows = transform_dataframe(df)
+                for info in file_infos:
+                    h, rows = transform_dataframe(info["df"])
+                    header = h
+                    all_rows.extend(rows)
+                    per_file_counts.append((info["file"].name, len(rows)))
             except Exception as e:  # noqa: BLE001
                 st.error(f"변환 중 오류가 발생했습니다: {e}")
                 st.stop()
 
-            result = TransformResult(header=header, rows=rows)
+            result = TransformResult(header=header, rows=all_rows)
             preview_df = result.to_dataframe()
 
             st.subheader("변환 결과 미리보기")
-            st.caption(f"총 {len(rows)}행 변환 완료")
+            st.caption(
+                f"총 {len(all_rows)}행 변환 완료 (파일 {len(uploaded_files)}개 합산: "
+                + ", ".join(f"{name} {cnt}행" for name, cnt in per_file_counts)
+                + ")"
+            )
             st.dataframe(preview_df.head(20), use_container_width=True)
 
-            excel_bytes = _build_output_excel(result)
+            excel_bytes = _build_output_excel(header, all_rows)
             st.download_button(
-                label="⬇ 변환된 엑셀 파일 다운로드",
+                label="⬇ 변환된 엑셀 파일 다운로드 (전체 합본 1개 파일)",
                 data=excel_bytes,
                 file_name="작업후_변환결과.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
 else:
-    st.info("먼저 작업전 형식의 파일을 업로드해주세요.")
+    st.info("먼저 작업전 형식의 파일을 업로드해주세요. (여러 개 동시 업로드 가능)")

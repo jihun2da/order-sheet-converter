@@ -167,7 +167,54 @@ def test_real_file_matches_reference():
     assert not paren_fail, f"{len(paren_fail)}건이 괄호 없이 나오지 않았습니다"
 
 
+def test_multi_file_merge_matches_single_file():
+    """여러 파일로 나눠 올려서 각각 변환 후 합친 결과가, 파일을 나누지 않고
+    한 번에 변환한 결과와 완전히 동일한지 검증한다 (app.py의 다중 업로드 병합 로직과 동일)."""
+    df = pd.read_csv("/tmp/work/before.csv", encoding="utf-8-sig", dtype=str, keep_default_na=False)
+
+    # 1) 파일을 나누지 않고 한 번에 변환한 기준 결과
+    _, single_rows = transform_dataframe(df)
+
+    # 2) 3개 파일로 쪼개서 각각 변환 후 이어붙인 결과 (app.py 로직과 동일하게 순서대로 합산)
+    n = len(df)
+    split_points = [0, n // 3, 2 * n // 3, n]
+    parts = [df.iloc[split_points[i]:split_points[i + 1]].reset_index(drop=True) for i in range(3)]
+    assert sum(len(p) for p in parts) == n
+
+    merged_rows = []
+    for part in parts:
+        _, rows = transform_dataframe(part)
+        merged_rows.extend(rows)
+
+    check("multi-file merge row count", len(merged_rows), len(single_rows))
+    check("multi-file merge content identical", merged_rows, single_rows)
+    print(f"[OK] 다중 파일 병합: {len(parts)}개 파일로 나눠 변환한 결과가 단일 변환과 완전히 동일 (총 {len(merged_rows)}행)")
+
+
+def test_multi_file_blocks_on_any_invalid():
+    """여러 파일 중 하나라도 필수 컬럼이 빠져 있으면(=변환 불가) 이를 감지할 수 있는지 확인한다.
+    (실제 차단은 app.py UI 레이어에서 처리하며, 여기서는 validate_columns 가 올바르게
+    문제 파일을 식별하는지만 검증한다.)"""
+    df = pd.read_csv("/tmp/work/before.csv", encoding="utf-8-sig", dtype=str, keep_default_na=False)
+    good_df = df.head(5).copy()
+    bad_df = df.head(5).copy().drop(columns=["상품옵션"])  # 필수 컬럼 하나 제거 -> 변환 불가 파일 시뮬레이션
+
+    results = []
+    for name, d in [("good.csv", good_df), ("bad.csv", bad_df)]:
+        missing = validate_columns(d.columns)
+        results.append((name, missing))
+
+    good_missing = [m for n, m in results if n == "good.csv"][0]
+    bad_missing = [m for n, m in results if n == "bad.csv"][0]
+
+    check("good file has no missing columns", good_missing, [])
+    assert "상품옵션" in bad_missing, "누락된 컬럼(상품옵션)을 감지하지 못함"
+    print(f"[OK] 다중 파일 중 문제 파일 감지: bad.csv missing={bad_missing} -> 전체 변환 차단 대상")
+
+
 if __name__ == "__main__":
     test_unit_cases()
     test_real_file_matches_reference()
+    test_multi_file_merge_matches_single_file()
+    test_multi_file_blocks_on_any_invalid()
     print("\n=== 모든 테스트 통과 ===")
